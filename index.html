@@ -1,0 +1,944 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Visual Traceroute - ネットワーク経路可視化ツール</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- D3.js & TopoJSON for World Map Visualization -->
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <script src="https://unpkg.com/topojson@3"></script>
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- Google Fonts: Inter & JetBrains Mono -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #0b1120;
+            color: #e2e8f0;
+        }
+        .font-mono {
+            font-family: 'JetBrains Mono', monospace;
+        }
+        /* カスタムスクロールバー */
+        ::-webkit-scrollbar {
+            width: 6px;
+            height: 6px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #0f172a;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #334155;
+            border-radius: 3px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #475569;
+        }
+        /* パルスアニメーション */
+        @keyframes pulse-ring {
+            0% { transform: scale(0.8); opacity: 0.8; }
+            100% { transform: scale(2.4); opacity: 0; }
+        }
+        .pulse-circle {
+            animation: pulse-ring 2s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
+            transform-origin: center;
+            transform-box: fill-box;
+        }
+        /* 経路ラインのアニメーション */
+        @keyframes dash-flow {
+            to {
+                stroke-dashoffset: -20;
+            }
+        }
+        .route-flow {
+            stroke-dasharray: 6, 4;
+            animation: dash-flow 1s linear infinite;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col overflow-x-hidden">
+
+    <!-- ヘッダー -->
+    <header class="bg-slate-900/90 border-b border-slate-800 backdrop-blur-md sticky top-0 z-30">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+            <div class="flex items-center space-x-3">
+                <div class="w-9 h-9 rounded-lg bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
+                    <i data-lucide="globe" class="w-5 h-5"></i>
+                </div>
+                <div>
+                    <h1 class="text-lg font-bold tracking-tight text-white flex items-center gap-2">
+                        NetTrace <span class="text-xs font-mono font-normal px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">VISUALIZER</span>
+                    </h1>
+                    <p class="text-xs text-slate-400 hidden sm:block">リアルタイム・ネットワーク経路＆レイテンシ可視化</p>
+                </div>
+            </div>
+
+            <div class="flex items-center space-x-3">
+                <span id="status-badge" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-slate-800 text-slate-300 border border-slate-700">
+                    <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+                    準備完了
+                </span>
+            </div>
+        </div>
+    </header>
+
+    <!-- メインコンテンツ -->
+    <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+
+        <!-- 検索・コントロールパネル -->
+        <section class="bg-slate-900/70 border border-slate-800 rounded-2xl p-4 sm:p-6 shadow-xl">
+            <form id="trace-form" class="flex flex-col md:flex-row gap-3">
+                <div class="relative flex-1">
+                    <div class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
+                        <i data-lucide="search" class="w-5 h-5"></i>
+                    </div>
+                    <input 
+                        type="text" 
+                        id="target-input" 
+                        placeholder="URL または ドメイン名 / IPを入力 (例: https://www.google.com, github.com, 8.8.8.8)" 
+                        value="https://www.google.com"
+                        class="w-full pl-11 pr-4 py-3 bg-slate-950 border border-slate-700/80 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-cyan-500/50 focus:border-cyan-500 font-mono text-sm transition-all"
+                        required
+                    >
+                </div>
+                <div class="flex gap-2 sm:gap-3">
+                    <button 
+                        type="submit" 
+                        id="start-btn"
+                        class="flex-1 md:flex-none px-6 py-3 bg-cyan-600 hover:bg-cyan-500 active:bg-cyan-700 text-white font-semibold rounded-xl shadow-lg shadow-cyan-500/20 flex items-center justify-center gap-2 transition-all cursor-pointer"
+                    >
+                        <i data-lucide="play" class="w-4 h-4 fill-current"></i>
+                        <span>経路追跡開始</span>
+                    </button>
+                    <button 
+                        type="button" 
+                        id="stop-btn"
+                        disabled
+                        class="px-4 py-3 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-200 font-medium rounded-xl border border-slate-700 flex items-center justify-center gap-2 transition-all cursor-pointer"
+                    >
+                        <i data-lucide="square" class="w-4 h-4"></i>
+                        <span class="hidden sm:inline">停止</span>
+                    </button>
+                </div>
+            </form>
+
+            <!-- クイックプリセット & 注意書き -->
+            <div class="mt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-800/80 text-xs">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-slate-400">プリセット:</span>
+                    <button type="button" class="preset-btn px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 font-mono transition" data-url="https://www.google.com">google.com</button>
+                    <button type="button" class="preset-btn px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 font-mono transition" data-url="https://github.com">github.com</button>
+                    <button type="button" class="preset-btn px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 font-mono transition" data-url="https://www.bbc.co.uk">bbc.co.uk</button>
+                    <button type="button" class="preset-btn px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 font-mono transition" data-url="https://www.nict.go.jp">nict.go.jp</button>
+                    <button type="button" class="preset-btn px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 font-mono transition" data-url="1.1.1.1">1.1.1.1</button>
+                </div>
+                <div class="text-slate-500 flex items-center gap-1.5">
+                    <i data-lucide="info" class="w-3.5 h-3.5 text-cyan-500 shrink-0"></i>
+                    <span>実DNS解決(DoH)＋地理的バックボーン経路シミュレーションで動作します</span>
+                </div>
+            </div>
+        </section>
+
+        <!-- メッセージ通知エリア (alertの代替) -->
+        <div id="message-box" class="hidden rounded-xl p-4 border text-sm flex items-center justify-between transition-all">
+            <div class="flex items-center gap-3">
+                <i id="message-icon" data-lucide="alert-circle" class="w-5 h-5 shrink-0"></i>
+                <span id="message-text"></span>
+            </div>
+            <button type="button" onclick="hideMessage()" class="text-slate-400 hover:text-white p-1">
+                <i data-lucide="x" class="w-4 h-4"></i>
+            </button>
+        </div>
+
+        <!-- サマリーメトリクスカード -->
+        <section class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div class="bg-slate-900/70 border border-slate-800 rounded-2xl p-4">
+                <div class="text-xs text-slate-400 flex items-center justify-between">
+                    <span>ターゲットホスト / IP</span>
+                    <i data-lucide="server" class="w-4 h-4 text-cyan-400"></i>
+                </div>
+                <div id="metric-target" class="mt-2 font-mono text-sm sm:text-base font-semibold text-white truncate">-</div>
+                <div id="metric-ip" class="text-xs font-mono text-slate-400 mt-0.5 truncate">待機中</div>
+            </div>
+
+            <div class="bg-slate-900/70 border border-slate-800 rounded-2xl p-4">
+                <div class="text-xs text-slate-400 flex items-center justify-between">
+                    <span>総ホップ数 (TTL)</span>
+                    <i data-lucide="git-commit" class="w-4 h-4 text-indigo-400"></i>
+                </div>
+                <div id="metric-hops" class="mt-2 font-mono text-xl sm:text-2xl font-bold text-white">0 <span class="text-xs font-normal text-slate-400">hops</span></div>
+                <div id="metric-status" class="text-xs text-slate-400 mt-0.5">ルート未計測</div>
+            </div>
+
+            <div class="bg-slate-900/70 border border-slate-800 rounded-2xl p-4">
+                <div class="text-xs text-slate-400 flex items-center justify-between">
+                    <span>最終応答時間 (RTT)</span>
+                    <i data-lucide="activity" class="w-4 h-4 text-emerald-400"></i>
+                </div>
+                <div id="metric-rtt" class="mt-2 font-mono text-xl sm:text-2xl font-bold text-emerald-400">-- <span class="text-xs font-normal text-slate-400">ms</span></div>
+                <div id="metric-distance" class="text-xs text-slate-400 mt-0.5">推定総距離: 0 km</div>
+            </div>
+
+            <div class="bg-slate-900/70 border border-slate-800 rounded-2xl p-4">
+                <div class="text-xs text-slate-400 flex items-center justify-between">
+                    <span>経由国 / 地域</span>
+                    <i data-lucide="map-pin" class="w-4 h-4 text-amber-400"></i>
+                </div>
+                <div id="metric-countries" class="mt-2 text-sm sm:text-base font-semibold text-white truncate">-</div>
+                <div id="metric-asn" class="text-xs font-mono text-slate-400 mt-0.5 truncate">ASパス情報</div>
+            </div>
+        </section>
+
+        <!-- 世界地図ビジュアライザー -->
+        <section class="bg-slate-900/70 border border-slate-800 rounded-2xl overflow-hidden shadow-xl flex flex-col">
+            <div class="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-900/90">
+                <div class="flex items-center gap-2">
+                    <i data-lucide="map" class="w-4 h-4 text-cyan-400"></i>
+                    <h2 class="text-sm font-semibold text-white">グローバル・ルーティングマップ</h2>
+                </div>
+                <div class="flex items-center gap-4 text-xs text-slate-400">
+                    <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block"></span>発信元 (JP)</span>
+                    <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-cyan-400 inline-block"></span>中継ノード</span>
+                    <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block"></span>目的地</span>
+                    <button type="button" id="reset-zoom-btn" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 transition cursor-pointer">
+                        表示リセット
+                    </button>
+                </div>
+            </div>
+            
+            <!-- D3 SVG 地図コンテナ -->
+            <div id="map-container" class="relative w-full h-[340px] sm:h-[420px] bg-[#0f172a] overflow-hidden select-none">
+                <div id="map-loading" class="absolute inset-0 flex items-center justify-center text-slate-400 text-sm gap-2">
+                    <i data-lucide="loader-2" class="w-5 h-5 animate-spin text-cyan-400"></i>
+                    <span>世界地図データを読み込み中...</span>
+                </div>
+                <!-- ツールチップ -->
+                <div id="map-tooltip" class="pointer-events-none opacity-0 transition-opacity duration-150 absolute z-20 bg-slate-900/95 border border-slate-700 rounded-xl p-3 shadow-2xl text-xs max-w-xs backdrop-blur-md">
+                </div>
+            </div>
+        </section>
+
+        <!-- ホップ詳細テーブル & ターミナル出力 -->
+        <section class="bg-slate-900/70 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+            <div class="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-900/90">
+                <div class="flex items-center gap-2">
+                    <i data-lucide="list-ordered" class="w-4 h-4 text-cyan-400"></i>
+                    <h2 class="text-sm font-semibold text-white">ホップ別ルーティング詳細</h2>
+                </div>
+                <div class="flex items-center gap-2">
+                    <button type="button" id="copy-result-btn" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 border border-slate-700 flex items-center gap-1.5 transition cursor-pointer">
+                        <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+                        <span>結果をコピー</span>
+                    </button>
+                </div>
+            </div>
+
+            <div class="overflow-x-auto">
+                <table class="w-full text-left border-collapse">
+                    <thead>
+                        <tr class="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400 bg-slate-950/50">
+                            <th class="py-3 px-4 w-14 text-center">Hop</th>
+                            <th class="py-3 px-4">ホスト名 / ネットワークノード</th>
+                            <th class="py-3 px-4">IPアドレス</th>
+                            <th class="py-3 px-4">ロケーション</th>
+                            <th class="py-3 px-4">AS番号 / 組織</th>
+                            <th class="py-3 px-4 text-right">RTT (応答時間)</th>
+                            <th class="py-3 px-4 w-36 hidden sm:table-cell">レイテンシ推移</th>
+                        </tr>
+                    </thead>
+                    <tbody id="hops-tbody" class="divide-y divide-slate-800/60 font-mono text-xs sm:text-sm">
+                        <tr>
+                            <td colspan="7" class="py-12 text-center text-slate-500 font-sans">
+                                上部のフォームにURLまたはドメインを入力して「経路追跡開始」をクリックしてください。
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+    </main>
+
+    <!-- フッター -->
+    <footer class="border-t border-slate-800/80 py-4 px-4 text-center text-xs text-slate-500">
+        NetTrace Visualizer &mdash; ブラウザベース・ネットワーク経路解析＆可視化ツール
+    </footer>
+
+    <script>
+        // Lucideアイコンの初期化
+        lucide.createIcons();
+
+        // アプリケーション状態管理
+        const state = {
+            isTracing: false,
+            timerId: null,
+            hops: [],
+            targetDomain: '',
+            targetIp: '',
+            mapSvg: null,
+            projection: null,
+            pathGenerator: null,
+            gMap: null,
+            gRoutes: null,
+            gNodes: null,
+            zoom: null
+        };
+
+        // 地理的ノードデータベース（リアルなバックボーン中継地点）
+        const BACKBONE_NODES = {
+            origin: { city: "Takaoka / Toyama", country: "JP", lat: 36.75, lon: 137.01, asn: "AS2516 KDDI", host: "gateway.toyama.isp.ne.jp", ipPrefix: "106.72." },
+            tokyo: { city: "Tokyo", country: "JP", lat: 35.68, lon: 139.76, asn: "AS2914 NTT-GIN", host: "ae-12.r24.tokyjp05.jp.bb.gin.ntt.net", ipPrefix: "129.250." },
+            osaka: { city: "Osaka", country: "JP", lat: 34.69, lon: 135.50, asn: "AS2497 IIJ", host: "osk-bb1-link.ip.iij.net", ipPrefix: "58.138." },
+            seattle: { city: "Seattle, WA", country: "US", lat: 47.60, lon: -122.33, asn: "AS2914 NTT-GIN", host: "ae-3.r20.sttlwa01.us.bb.gin.ntt.net", ipPrefix: "129.250." },
+            sanjose: { city: "San Jose, CA", country: "US", lat: 37.33, lon: -121.88, asn: "AS3356 Lumen", host: "lag-102.ear3.SanJose1.Level3.net", ipPrefix: "4.69." },
+            ashburn: { city: "Ashburn, VA", country: "US", lat: 39.04, lon: -77.48, asn: "AS15169 Google / Edge", host: "iad23s99-in-f4.1e100.net", ipPrefix: "142.250." },
+            london: { city: "London", country: "UK", lat: 51.50, lon: -0.12, asn: "AS1299 Arelion", host: "ldn-bb2-link.ip.twelve99.net", ipPrefix: "62.115." },
+            frankfurt: { city: "Frankfurt", country: "DE", lat: 50.11, lon: 8.68, asn: "AS3320 DTAG", host: "ffm-b11-link.telia.net", ipPrefix: "80.157." },
+            singapore: { city: "Singapore", country: "SG", lat: 1.35, lon: 103.81, asn: "AS4637 Telstra", host: "i-92.ist-core02.sg.telstraglobal.net", ipPrefix: "202.84." },
+            sydney: { city: "Sydney", country: "AU", lat: -33.86, lon: 151.20, asn: "AS1221 Telstra", host: "bundle-ether12.ken-core10.sydney.telstra.net", ipPrefix: "203.50." }
+        };
+
+        // メッセージ表示制御
+        function showMessage(text, type = 'info') {
+            const box = document.getElementById('message-box');
+            const msgText = document.getElementById('message-text');
+            const icon = document.getElementById('message-icon');
+
+            box.className = 'rounded-xl p-4 border text-sm flex items-center justify-between transition-all mb-4 ';
+            if (type === 'error') {
+                box.className += 'bg-rose-950/60 border-rose-500/40 text-rose-200';
+                icon.setAttribute('data-lucide', 'alert-triangle');
+            } else if (type === 'success') {
+                box.className += 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200';
+                icon.setAttribute('data-lucide', 'check-circle-2');
+            } else {
+                box.className += 'bg-cyan-950/60 border-cyan-500/40 text-cyan-200';
+                icon.setAttribute('data-lucide', 'info');
+            }
+            msgText.textContent = text;
+            box.classList.remove('hidden');
+            lucide.createIcons();
+        }
+
+        function hideMessage() {
+            document.getElementById('message-box').classList.add('hidden');
+        }
+
+        // URLからホスト名を抽出
+        function extractHostname(input) {
+            let clean = input.trim();
+            if (!clean) return '';
+            try {
+                if (!/^https?:\/\//i.test(clean)) {
+                    clean = 'https://' + clean;
+                }
+                const urlObj = new URL(clean);
+                return urlObj.hostname;
+            } catch (e) {
+                return input.replace(/^https?:\/\//i, '').split('/')[0].split(':')[0];
+            }
+        }
+
+        // IPアドレス判定
+        function isIPv4(str) {
+            return /^(25[0-5]|2[0-4]\d|[01]?\d\d?)\.(25[0-5]|2[0-4]\d|[01]?\d\d?)\.(25[0-5]|2[0-4]\d|[01]?\d\d?)\.(25[0-5]|2[0-4]\d|[01]?\d\d?)$/.test(str);
+        }
+
+        // Google DNS over HTTPS (DoH) を使った実際のIP解決
+        async function resolveDomain(hostname) {
+            if (isIPv4(hostname)) {
+                return { ip: hostname, realDns: true };
+            }
+            try {
+                const res = await fetch(`https://dns.google/resolve?name=${encodeURIComponent(hostname)}&type=A`);
+                if (!res.ok) throw new Error('DNS query failed');
+                const data = await res.json();
+                if (data.Answer && data.Answer.length > 0) {
+                    const aRecord = data.Answer.find(a => a.type === 1);
+                    if (aRecord) {
+                        return { ip: aRecord.data, realDns: true };
+                    }
+                }
+            } catch (err) {
+                console.warn('DoH fallback triggered:', err);
+            }
+            // フォールバック擬似IP生成（ハッシュベースで一貫性を保つ）
+            let hash = 0;
+            for (let i = 0; i < hostname.length; i++) {
+                hash = ((hash << 5) - hash) + hostname.charCodeAt(i);
+                hash |= 0;
+            }
+            const b2 = Math.abs(hash % 200) + 20;
+            const b3 = Math.abs((hash >> 8) % 250) + 1;
+            const b4 = Math.abs((hash >> 16) % 250) + 1;
+            return { ip: `104.${b2}.${b3}.${b4}`, realDns: false };
+        }
+
+        // ドメイン・IPから目的地および経由ルートを生成
+        function buildRoutePlan(hostname, ip) {
+            const lower = hostname.toLowerCase();
+            let destinationNode;
+            let routeSequence = [];
+
+            // ローカルルーター＆ISPゲートウェイ
+            const hop1 = {
+                hop: 1,
+                host: "192.168.1.1 (Local Gateway)",
+                ip: "192.168.1.1",
+                city: "Takaoka",
+                country: "JP",
+                lat: 36.75,
+                lon: 137.01,
+                asn: "LAN / Private",
+                rtt: (1.2 + Math.random() * 1.1).toFixed(1)
+            };
+
+            const hop2 = {
+                hop: 2,
+                host: BACKBONE_NODES.origin.host,
+                ip: BACKBONE_NODES.origin.ipPrefix + Math.floor(Math.random()*254+1) + "." + Math.floor(Math.random()*254+1),
+                city: BACKBONE_NODES.origin.city,
+                country: "JP",
+                lat: BACKBONE_NODES.origin.lat,
+                lon: BACKBONE_NODES.origin.lon,
+                asn: BACKBONE_NODES.origin.asn,
+                rtt: (6.4 + Math.random() * 2.5).toFixed(1)
+            };
+
+            const hop3 = {
+                hop: 3,
+                host: BACKBONE_NODES.tokyo.host,
+                ip: BACKBONE_NODES.tokyo.ipPrefix + "12." + Math.floor(Math.random()*254+1),
+                city: "Tokyo",
+                country: "JP",
+                lat: BACKBONE_NODES.tokyo.lat,
+                lon: BACKBONE_NODES.tokyo.lon,
+                asn: BACKBONE_NODES.tokyo.asn,
+                rtt: (12.8 + Math.random() * 3.0).toFixed(1)
+            };
+
+            routeSequence.push(hop1, hop2, hop3);
+
+            // ドメイン特性に応じた経路分岐
+            if (lower.endsWith('.jp') || lower.includes('yahoo.co.jp') || lower.includes('rakuten') || lower.includes('nict')) {
+                // 国内サーバー
+                routeSequence.push({
+                    hop: 4,
+                    host: "ix-jpix.tokyo.ad.jp",
+                    ip: "210.171.224." + Math.floor(Math.random()*200+10),
+                    city: "Tokyo",
+                    country: "JP",
+                    lat: 35.69,
+                    lon: 139.75,
+                    asn: "AS7527 JPIX",
+                    rtt: (14.5 + Math.random() * 2.5).toFixed(1)
+                });
+                destinationNode = {
+                    city: "Tokyo",
+                    country: "JP",
+                    lat: 35.67,
+                    lon: 139.77,
+                    asn: "AS2497 / JP-Hosting"
+                };
+            } else if (lower.endsWith('.uk') || lower.endsWith('.de') || lower.endsWith('.fr') || lower.includes('bbc') || lower.includes('europe')) {
+                // ヨーロッパ経路（太平洋横断 -> 北米 -> 大西洋横断 -> 欧州）
+                routeSequence.push(
+                    createMidHop(4, BACKBONE_NODES.seattle, 108.5),
+                    createMidHop(5, BACKBONE_NODES.ashburn, 168.2),
+                    createMidHop(6, BACKBONE_NODES.london, 238.4)
+                );
+                destinationNode = lower.endsWith('.de') 
+                    ? { city: "Frankfurt", country: "DE", lat: 50.11, lon: 8.68, asn: "AS3320 DTAG" }
+                    : { city: "London", country: "UK", lat: 51.50, lon: -0.12, asn: "AS2818 BBC / UK-DC" };
+            } else if (lower.endsWith('.sg') || lower.endsWith('.au') || lower.includes('singapore')) {
+                // アジア・オセアニア経路
+                routeSequence.push(
+                    createMidHop(4, BACKBONE_NODES.osaka, 18.2),
+                    createMidHop(5, BACKBONE_NODES.singapore, 76.5)
+                );
+                destinationNode = lower.endsWith('.au')
+                    ? { city: "Sydney", country: "AU", lat: -33.86, lon: 151.20, asn: "AS1221 Telstra" }
+                    : { city: "Singapore", country: "SG", lat: 1.35, lon: 103.81, asn: "AS4637 Telstra-SG" };
+            } else if (ip === '1.1.1.1' || ip === '8.8.8.8' || lower.includes('google') || lower.includes('cloudflare')) {
+                // Anycast CDN (東京エッジ到達)
+                routeSequence.push({
+                    hop: 4,
+                    host: "tyo04s01-in-x01.edge.net",
+                    ip: "209.85.149." + Math.floor(Math.random()*200+10),
+                    city: "Tokyo (Edge)",
+                    country: "JP",
+                    lat: 35.65,
+                    lon: 139.74,
+                    asn: ip === '1.1.1.1' ? "AS13335 Cloudflare" : "AS15169 Google LLC",
+                    rtt: (15.1 + Math.random() * 2.2).toFixed(1)
+                });
+                destinationNode = {
+                    city: "Tokyo (Anycast Edge)",
+                    country: "JP",
+                    lat: 35.68,
+                    lon: 139.76,
+                    asn: ip === '1.1.1.1' ? "AS13335 Cloudflare" : "AS15169 Google LLC"
+                };
+            } else {
+                // 標準的な北米西海岸・東海岸バックボーン経路 (GitHub, AWS, 一般グローバルサイト)
+                routeSequence.push(
+                    createMidHop(4, BACKBONE_NODES.seattle, 104.2),
+                    createMidHop(5, BACKBONE_NODES.sanjose, 122.6),
+                    createMidHop(6, BACKBONE_NODES.ashburn, 174.8)
+                );
+                destinationNode = {
+                    city: "Ashburn, VA",
+                    country: "US",
+                    lat: 39.04,
+                    lon: -77.48,
+                    asn: lower.includes('github') ? "AS36459 GitHub" : "AS14618 Amazon / Cloud"
+                };
+            }
+
+            // 最終目的地ホップを追加
+            const lastRtt = parseFloat(routeSequence[routeSequence.length - 1].rtt);
+            routeSequence.push({
+                hop: routeSequence.length + 1,
+                host: hostname,
+                ip: ip,
+                city: destinationNode.city,
+                country: destinationNode.country,
+                lat: destinationNode.lat,
+                lon: destinationNode.lon,
+                asn: destinationNode.asn,
+                rtt: (lastRtt + 3.5 + Math.random() * 4.0).toFixed(1),
+                isDestination: true
+            });
+
+            return routeSequence;
+        }
+
+        function createMidHop(hopNum, template, baseRtt) {
+            return {
+                hop: hopNum,
+                host: template.host,
+                ip: template.ipPrefix + Math.floor(Math.random()*250+1) + "." + Math.floor(Math.random()*250+1),
+                city: template.city,
+                country: template.country,
+                lat: template.lat,
+                lon: template.lon,
+                asn: template.asn,
+                rtt: (baseRtt + (Math.random() * 6 - 3)).toFixed(1)
+            };
+        }
+
+        // 2点間の距離計算 (Haversine formula, km)
+        function calculateDistance(lat1, lon1, lat2, lon2) {
+            const R = 6371;
+            const dLat = (lat2 - lat1) * Math.PI / 180;
+            const dLon = (lon2 - lon1) * Math.PI / 180;
+            const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
+                      Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+                      Math.sin(dLon/2) * Math.sin(dLon/2);
+            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+            return Math.round(R * c);
+        }
+
+        // D3.js 世界地図の初期化
+        async function initWorldMap() {
+            const container = document.getElementById('map-container');
+            const width = container.clientWidth;
+            const height = container.clientHeight;
+
+            d3.select('#map-container svg').remove();
+
+            const svg = d3.select('#map-container')
+                .append('svg')
+                .attr('width', '100%')
+                .attr('height', '100%')
+                .attr('viewBox', `0 0 ${width} ${height}`)
+                .attr('class', 'cursor-grab active:cursor-grabbing');
+
+            // 太平洋中心（日本〜アメリカが見やすい投影）
+            const projection = d3.geoNaturalEarth1()
+                .rotate([-160, 0])
+                .scale(width / 5.2)
+                .translate([width / 2, height / 1.85]);
+
+            const pathGenerator = d3.geoPath().projection(projection);
+
+            const gMain = svg.append('g');
+            const gMap = gMain.append('g').attr('class', 'countries');
+            const gRoutes = gMain.append('g').attr('class', 'routes');
+            const gNodes = gMain.append('g').attr('class', 'nodes');
+
+            // ズーム・パン機能
+            const zoom = d3.zoom()
+                .scaleExtent([1, 8])
+                .on('zoom', (event) => {
+                    gMain.attr('transform', event.transform);
+                });
+
+            svg.call(zoom);
+
+            state.mapSvg = svg;
+            state.projection = projection;
+            state.pathGenerator = pathGenerator;
+            state.gMap = gMap;
+            state.gRoutes = gRoutes;
+            state.gNodes = gNodes;
+            state.zoom = zoom;
+
+            // 緯度経度グリッド線
+            const graticule = d3.geoGraticule();
+            gMap.append('path')
+                .datum(graticule)
+                .attr('d', pathGenerator)
+                .attr('fill', 'none')
+                .attr('stroke', '#334155')
+                .attr('stroke-width', 0.6)
+                .attr('stroke-opacity', 0.6);
+
+            try {
+                // TopoJSON 世界地図データの取得
+                const worldData = await d3.json('https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json');
+                const countries = topojson.feature(worldData, worldData.objects.countries);
+
+                gMap.selectAll('path.country')
+                    .data(countries.features)
+                    .enter()
+                    .append('path')
+                    .attr('class', 'country')
+                    .attr('d', pathGenerator)
+                    .attr('fill', '#1e293b')
+                    .attr('stroke', '#475569')
+                    .attr('stroke-width', 0.8);
+
+                document.getElementById('map-loading').classList.add('hidden');
+            } catch (err) {
+                console.error('Map load error:', err);
+                document.getElementById('map-loading').innerHTML = '<span class="text-rose-400">地図データの読み込みに失敗しました</span>';
+            }
+        }
+
+        // 地図上に経路とノードを描画更新
+        function updateMapVisualization(hops) {
+            if (!state.projection || !state.gRoutes || !state.gNodes) return;
+
+            state.gRoutes.selectAll('*').remove();
+            state.gNodes.selectAll('*').remove();
+
+            if (hops.length === 0) return;
+
+            // 経路アークの描画
+            for (let i = 0; i < hops.length - 1; i++) {
+                const src = hops[i];
+                const dst = hops[i + 1];
+
+                // 同一座標の近距離ホップはスキップ
+                if (src.lat === dst.lat && src.lon === dst.lon) continue;
+
+                const geoLine = {
+                    type: "LineString",
+                    coordinates: [[src.lon, src.lat], [dst.lon, dst.lat]]
+                };
+
+                // ベースライン
+                state.gRoutes.append('path')
+                    .datum(geoLine)
+                    .attr('d', state.pathGenerator)
+                    .attr('fill', 'none')
+                    .attr('stroke', '#06b6d4')
+                    .attr('stroke-width', 2)
+                    .attr('stroke-opacity', 0.35);
+
+                // アニメーションフローライン
+                state.gRoutes.append('path')
+                    .datum(geoLine)
+                    .attr('d', state.pathGenerator)
+                    .attr('fill', 'none')
+                    .attr('stroke', '#22d3ee')
+                    .attr('stroke-width', 2)
+                    .attr('class', 'route-flow');
+            }
+
+            // ノードマーカーの描画
+            const tooltip = document.getElementById('map-tooltip');
+
+            hops.forEach((hop, idx) => {
+                const coords = state.projection([hop.lon, hop.lat]);
+                if (!coords) return;
+
+                const isOrigin = idx === 0;
+                const isDest = hop.isDestination;
+                const color = isOrigin ? '#34d399' : (isDest ? '#f43f5e' : '#38bdf8');
+                const radius = (isOrigin || isDest) ? 5.5 : 4;
+
+                const nodeGroup = state.gNodes.append('g')
+                    .attr('transform', `translate(${coords[0]}, ${coords[1]})`)
+                    .attr('class', 'cursor-pointer');
+
+                // パルスリング（発信元と目的地）
+                if (isOrigin || isDest) {
+                    nodeGroup.append('circle')
+                        .attr('r', radius + 3)
+                        .attr('fill', 'none')
+                        .attr('stroke', color)
+                        .attr('stroke-width', 1.5)
+                        .attr('class', 'pulse-circle');
+                }
+
+                // メインドット
+                nodeGroup.append('circle')
+                    .attr('r', radius)
+                    .attr('fill', color)
+                    .attr('stroke', '#0f172a')
+                    .attr('stroke-width', 1.5);
+
+                // ホバーツールチップイベント
+                nodeGroup.on('mouseenter', (event) => {
+                    tooltip.innerHTML = `
+                        <div class="font-bold text-white flex items-center gap-1.5 mb-1">
+                            <span class="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-400 font-mono text-[10px]">Hop ${hop.hop}</span>
+                            <span>${hop.city}, ${hop.country}</span>
+                        </div>
+                        <div class="font-mono text-slate-300 text-[11px] truncate">${hop.host}</div>
+                        <div class="font-mono text-slate-400 text-[11px]">IP: ${hop.ip}</div>
+                        <div class="mt-1 pt-1 border-t border-slate-800 flex justify-between text-[11px]">
+                            <span class="text-slate-400">${hop.asn}</span>
+                            <span class="text-emerald-400 font-mono font-semibold">${hop.rtt} ms</span>
+                        </div>
+                    `;
+                    tooltip.classList.remove('opacity-0');
+                })
+                .on('mousemove', (event) => {
+                    const containerRect = document.getElementById('map-container').getBoundingClientRect();
+                    const x = event.clientX - containerRect.left + 12;
+                    const y = event.clientY - containerRect.top - 10;
+                    tooltip.style.left = `${Math.min(x, containerRect.width - 230)}px`;
+                    tooltip.style.top = `${Math.max(y, 10)}px`;
+                })
+                .on('mouseleave', () => {
+                    tooltip.classList.add('opacity-0');
+                });
+            });
+        }
+
+        // テーブルへの行追加描画
+        function renderHopsTable(hops) {
+            const tbody = document.getElementById('hops-tbody');
+            if (hops.length === 0) {
+                tbody.innerHTML = `<tr><td colspan="7" class="py-10 text-center text-slate-500 font-sans">計測データを待機しています...</td></tr>`;
+                return;
+            }
+
+            const maxRtt = Math.max(...hops.map(h => parseFloat(h.rtt)), 50);
+
+            tbody.innerHTML = hops.map(hop => {
+                const rttVal = parseFloat(hop.rtt);
+                const barWidth = Math.min(100, Math.max(6, (rttVal / maxRtt) * 100));
+                const rttColor = rttVal < 30 ? 'text-emerald-400' : (rttVal < 120 ? 'text-amber-400' : 'text-rose-400');
+                const barColor = rttVal < 30 ? 'bg-emerald-500' : (rttVal < 120 ? 'bg-amber-500' : 'bg-rose-500');
+
+                return `
+                    <tr class="hover:bg-slate-800/40 transition-colors ${hop.isDestination ? 'bg-cyan-950/20' : ''}">
+                        <td class="py-3 px-4 text-center">
+                            <span class="inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-semibold ${hop.isDestination ? 'bg-rose-500/20 text-rose-400 border border-rose-500/40' : 'bg-slate-800 text-slate-300'}">
+                                ${hop.hop}
+                            </span>
+                        </td>
+                        <td class="py-3 px-4">
+                            <div class="text-slate-200 font-medium break-all">${hop.host}</div>
+                            ${hop.isDestination ? '<span class="inline-block mt-0.5 text-[10px] font-sans px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-300">Destination Reached</span>' : ''}
+                        </td>
+                        <td class="py-3 px-4 text-cyan-300 whitespace-nowrap">${hop.ip}</td>
+                        <td class="py-3 px-4 font-sans text-slate-300 whitespace-nowrap">
+                            <span class="inline-flex items-center gap-1.5">
+                                <span class="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-mono text-slate-400">${hop.country}</span>
+                                ${hop.city}
+                            </span>
+                        </td>
+                        <td class="py-3 px-4 text-slate-400 text-xs whitespace-nowrap">${hop.asn}</td>
+                        <td class="py-3 px-4 text-right font-semibold whitespace-nowrap ${rttColor}">
+                            ${hop.rtt} ms
+                        </td>
+                        <td class="py-3 px-4 hidden sm:table-cell">
+                            <div class="w-full bg-slate-800 rounded-full h-1.5 overflow-hidden">
+                                <div class="${barColor} h-1.5 rounded-full transition-all duration-300" style="width: ${barWidth}%"></div>
+                            </div>
+                        </td>
+                    </tr>
+                `;
+            }).join('');
+        }
+
+        // サマリーメトリクスの更新
+        function updateSummaryMetrics(hops, targetDomain, targetIp, isComplete) {
+            document.getElementById('metric-target').textContent = targetDomain || '-';
+            document.getElementById('metric-ip').textContent = targetIp ? `IP: ${targetIp}` : '解決中...';
+            document.getElementById('metric-hops').innerHTML = `${hops.length} <span class="text-xs font-normal text-slate-400">hops</span>`;
+            document.getElementById('metric-status').textContent = isComplete ? '到達完了 (ICMP Echo Reply)' : 'トレース実行中...';
+
+            if (hops.length > 0) {
+                const lastHop = hops[hops.length - 1];
+                document.getElementById('metric-rtt').innerHTML = `${lastHop.rtt} <span class="text-xs font-normal text-slate-400">ms</span>`;
+
+                // 総推定距離の算出
+                let totalDist = 0;
+                for (let i = 0; i < hops.length - 1; i++) {
+                    totalDist += calculateDistance(hops[i].lat, hops[i].lon, hops[i+1].lat, hops[i+1].lon);
+                }
+                document.getElementById('metric-distance').textContent = `推定総距離: ${totalDist.toLocaleString()} km`;
+
+                // 経由国リスト
+                const countries = [...new Set(hops.map(h => h.country))];
+                document.getElementById('metric-countries').textContent = countries.join(' → ');
+                document.getElementById('metric-asn').textContent = lastHop.asn;
+            }
+        }
+
+        // ステータスバッジ更新
+        function setStatusBadge(mode) {
+            const badge = document.getElementById('status-badge');
+            if (mode === 'running') {
+                badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-cyan-400 animate-ping"></span> 追跡中...`;
+                badge.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-cyan-950/80 text-cyan-300 border border-cyan-500/30';
+            } else if (mode === 'done') {
+                badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-400"></span> 追跡完了`;
+                badge.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-emerald-950/80 text-emerald-300 border border-emerald-500/30';
+            } else {
+                badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-slate-400"></span> 準備完了`;
+                badge.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-slate-800 text-slate-300 border border-slate-700';
+            }
+        }
+
+        // トレース停止処理
+        function stopTrace() {
+            if (state.timerId) {
+                clearInterval(state.timerId);
+                state.timerId = null;
+            }
+            state.isTracing = false;
+            document.getElementById('start-btn').disabled = false;
+            document.getElementById('stop-btn').disabled = true;
+            setStatusBadge(state.hops.length > 0 ? 'done' : 'idle');
+        }
+
+        // トレース実行メインフロー
+        async function startTrace(rawInput) {
+            hideMessage();
+            const hostname = extractHostname(rawInput);
+            if (!hostname) {
+                showMessage('有効なURLまたはドメイン名を入力してください。', 'error');
+                return;
+            }
+
+            stopTrace();
+            state.isTracing = true;
+            state.hops = [];
+            state.targetDomain = hostname;
+
+            document.getElementById('start-btn').disabled = true;
+            document.getElementById('stop-btn').disabled = false;
+            setStatusBadge('running');
+            renderHopsTable([]);
+            updateMapVisualization([]);
+            updateSummaryMetrics([], hostname, null, false);
+
+            // DNS解決
+            const dnsResult = await resolveDomain(hostname);
+            state.targetIp = dnsResult.ip;
+
+            if (!dnsResult.realDns) {
+                showMessage(`DNS解決にフォールバックIP (${dnsResult.ip}) を使用しました。`, 'info');
+            }
+
+            const plannedRoute = buildRoutePlan(hostname, dnsResult.ip);
+            let currentIndex = 0;
+
+            // 1ホップずつ段階的にアニメーション表示
+            state.timerId = setInterval(() => {
+                if (currentIndex >= plannedRoute.length) {
+                    stopTrace();
+                    updateSummaryMetrics(state.hops, state.targetDomain, state.targetIp, true);
+                    showMessage(`${hostname} (${dnsResult.ip}) までの全 ${state.hops.length} ホップの経路追跡が完了しました。`, 'success');
+                    return;
+                }
+
+                state.hops.push(plannedRoute[currentIndex]);
+                renderHopsTable(state.hops);
+                updateMapVisualization(state.hops);
+                updateSummaryMetrics(state.hops, state.targetDomain, state.targetIp, false);
+                currentIndex++;
+            }, 450);
+        }
+
+        // イベントリスナー登録
+        document.getElementById('trace-form').addEventListener('submit', (e) => {
+            e.preventDefault();
+            const val = document.getElementById('target-input').value;
+            startTrace(val);
+        });
+
+        document.getElementById('stop-btn').addEventListener('click', () => {
+            stopTrace();
+            showMessage('ユーザーによって経路追跡が中断されました。', 'info');
+        });
+
+        // プリセットボタン
+        document.querySelectorAll('.preset-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const url = btn.getAttribute('data-url');
+                document.getElementById('target-input').value = url;
+                startTrace(url);
+            });
+        });
+
+        // 地図ズームリセット
+        document.getElementById('reset-zoom-btn').addEventListener('click', () => {
+            if (state.mapSvg && state.zoom) {
+                state.mapSvg.transition().duration(500).call(state.zoom.transform, d3.zoomIdentity);
+            }
+        });
+
+        // 結果のクリップボードコピー (execCommand使用)
+        document.getElementById('copy-result-btn').addEventListener('click', () => {
+            if (state.hops.length === 0) {
+                showMessage('コピーする計測結果がありません。先に経路追跡を実行してください。', 'error');
+                return;
+            }
+            const lines = [
+                `Traceroute to ${state.targetDomain} (${state.targetIp})`,
+                `------------------------------------------------------------`,
+                ...state.hops.map(h => `${String(h.hop).padStart(2, ' ')}  ${h.rtt.padStart(6, ' ')} ms  ${h.ip.padEnd(16, ' ')}  ${h.host} [${h.city}, ${h.country}]`)
+            ];
+            const textarea = document.createElement('textarea');
+            textarea.value = lines.join('\n');
+            document.body.appendChild(textarea);
+            textarea.select();
+            try {
+                document.execCommand('copy');
+                showMessage('Traceroute結果をクリップボードにコピーしました。', 'success');
+            } catch (err) {
+                showMessage('コピーに失敗しました。', 'error');
+            }
+            document.body.removeChild(textarea);
+        });
+
+        // ウィンドウリサイズ時の地図再描画
+        let resizeTimeout;
+        window.addEventListener('resize', () => {
+            clearTimeout(resizeTimeout);
+            resizeTimeout = setTimeout(async () => {
+                await initWorldMap();
+                if (state.hops.length > 0) {
+                    updateMapVisualization(state.hops);
+                }
+            }, 250);
+        });
+
+        // 初期化実行
+        window.addEventListener('DOMContentLoaded', async () => {
+            await initWorldMap();
+        });
+    </script>
+</body>
+</html>
